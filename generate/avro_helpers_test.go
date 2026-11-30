@@ -1,9 +1,13 @@
 package generate
 
 import (
+	"go/ast"
+	"go/parser"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"testing"
+	"time"
 )
 
 func TestBuildAvroHelperFunctions(t *testing.T) {
@@ -119,5 +123,128 @@ func TestStructToFilename(t *testing.T) {
 		if got := structToFilename(test.structName); got != test.wantPath {
 			t.Errorf("Test %q - got unexpected path %q", test.description, got)
 		}
+	}
+}
+
+func TestAvroDateHelpers(t *testing.T) {
+	dEpoch := NewDate(1970, time.January, 1)
+	dNext := NewDate(1970, time.January, 2)
+	dPre := NewDate(1969, time.December, 31)
+	dZero := Date{}
+
+	if got := AvroDate(dEpoch); got != 0 {
+		t.Errorf("AvroDate(epoch) = %d, want 0", got)
+	}
+	if got := AvroDate(dNext); got != 1 {
+		t.Errorf("AvroDate(1970-01-02) = %d, want 1", got)
+	}
+	if got := AvroDate(dPre); got != -1 {
+		t.Errorf("AvroDate(1969-12-31) = %d, want -1", got)
+	}
+	if got := AvroDate(dZero); got != 0 {
+		t.Errorf("AvroDate(zero) = %d, want 0", got)
+	}
+
+	if got := AvroOptionalDate(nil); got != 0 {
+		t.Errorf("AvroOptionalDate(nil) = %d, want 0", got)
+	}
+	if got := AvroOptionalDate(&dNext); got != 1 {
+		t.Errorf("AvroOptionalDate(&1970-01-02) = %d, want 1", got)
+	}
+
+	gotSlice := AvroDateSlice([]Date{dPre, dEpoch, dNext})
+	wantSlice := []int32{-1, 0, 1}
+	if !reflect.DeepEqual(gotSlice, wantSlice) {
+		t.Errorf("AvroDateSlice = %v, want %v", gotSlice, wantSlice)
+	}
+
+	gotOptSlice := AvroOptionalDateSlice([]*Date{nil, &dNext, nil})
+	wantOptSlice := []int32{1}
+	if !reflect.DeepEqual(gotOptSlice, wantOptSlice) {
+		t.Errorf("AvroOptionalDateSlice = %v, want %v", gotOptSlice, wantOptSlice)
+	}
+	if got := AvroOptionalDateSlice([]*Date{nil}); got != nil {
+		t.Errorf("AvroOptionalDateSlice([nil]) = %v, want nil", got)
+	}
+}
+
+func TestGenerateFieldValueInt32AndDate(t *testing.T) {
+	fm, err := newAvroFieldMapper("Example", "example.go")
+	if err != nil {
+		t.Fatalf("newAvroFieldMapper failed: %v", err)
+	}
+
+	parseExpr := func(typeSrc string) ast.Expr {
+		expr, err := parser.ParseExpr(typeSrc)
+		if err != nil {
+			t.Fatalf("ParseExpr(%q) failed: %v", typeSrc, err)
+		}
+		return expr
+	}
+
+	tests := []struct {
+		name        string
+		avroType    ast.Expr
+		genType     ast.Expr
+		wantMapping string
+	}{
+		{
+			name:        "Count",
+			avroType:    ast.NewIdent("int32"),
+			genType:     ast.NewIdent("int32"),
+			wantMapping: "z.Count",
+		},
+		{
+			name:        "Date",
+			avroType:    ast.NewIdent("int32"),
+			genType:     parseExpr("generate.Date"),
+			wantMapping: "generate.AvroDate(z.Date)",
+		},
+		{
+			name:        "OptionalDate",
+			avroType:    ast.NewIdent("int32"),
+			genType:     parseExpr("*generate.Date"),
+			wantMapping: "generate.AvroOptionalDate(z.OptionalDate)",
+		},
+		{
+			name:        "Dates",
+			avroType:    &ast.ArrayType{Elt: ast.NewIdent("int32")},
+			genType:     parseExpr("[]generate.Date"),
+			wantMapping: "generate.AvroDateSlice(z.Dates)",
+		},
+		{
+			name:        "OptionalDates",
+			avroType:    &ast.ArrayType{Elt: ast.NewIdent("int32")},
+			genType:     parseExpr("[]*generate.Date"),
+			wantMapping: "generate.AvroOptionalDateSlice(z.OptionalDates)",
+		},
+		{
+			name:        "NullableDate",
+			avroType:    &ast.StarExpr{X: ast.NewIdent("UnionNullInt")},
+			genType:     parseExpr("generate.Date"),
+			wantMapping: "&example.UnionNullInt{Int: generate.AvroDate(z.NullableDate), UnionType: example.UnionNullIntTypeEnumInt}",
+		},
+		{
+			name:        "NullableInt",
+			avroType:    &ast.StarExpr{X: ast.NewIdent("UnionNullInt")},
+			genType:     ast.NewIdent("int32"),
+			wantMapping: "&example.UnionNullInt{Int: z.NullableInt, UnionType: example.UnionNullIntTypeEnumInt}",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			genField := &ast.Field{
+				Names: []*ast.Ident{ast.NewIdent(tc.name)},
+				Type:  tc.genType,
+			}
+			got, err := fm.generateFieldValue(tc.name, "", tc.avroType, genField)
+			if err != nil {
+				t.Fatalf("generateFieldValue(%q) failed: %v", tc.name, err)
+			}
+			if got.fieldMapping != tc.wantMapping {
+				t.Errorf("got %q, want %q", got.fieldMapping, tc.wantMapping)
+			}
+		})
 	}
 }
