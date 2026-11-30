@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/format"
 	"io"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -102,7 +103,14 @@ func AvroDate(d Date) int32 {
 	if d.IsZero() {
 		return 0
 	}
-	return int32(d.Unix() / secondsPerDay)
+	days := d.Unix() / secondsPerDay
+	if days > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	if days < math.MinInt32 {
+		return math.MinInt32
+	}
+	return int32(days)
 }
 
 // AvroDateSlice converts the given []Date into a []int32 leveraging AvroDate.
@@ -380,6 +388,7 @@ func (fm *avroFieldMapper) generateFieldValue(name, prefix string, avroType ast.
 				value = mapTemporalField(fieldAccess, generatedField.Type, "Time", "AvroTime")
 			case "UnionNullInt":
 				value = mapTemporalField(fieldAccess, generatedField.Type, "Date", "AvroDate")
+			default:
 			}
 			formatMap := map[string]string{"packageName": fm.packageName, "value": value}
 			if err := tmpl.Execute(buf, formatMap); err != nil {
