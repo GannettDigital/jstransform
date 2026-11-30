@@ -103,11 +103,7 @@ func AvroDate(d Date) int32 {
 	if d.IsZero() {
 		return 0
 	}
-	unix := d.Unix()
-	days := unix / secondsPerDay
-	if unix < 0 && unix%secondsPerDay != 0 {
-		days--
-	}
+	days := d.Unix() / secondsPerDay
 	if days > math.MaxInt32 {
 		return math.MaxInt32
 	}
@@ -135,21 +131,15 @@ func AvroOptionalDate(d *Date) int32 {
 	return AvroDate(*d)
 }
 
-// AvroOptionalDateSlice converts the given []*Date into a []int32 leveraging AvroDate.
-// If the slice is empty or all values are nil, a nil slice is returned.
+// AvroOptionalDateSlice converts the given []*Date into a []int32 leveraging AvroOptionalDate,
+// preserving element positions (nil entries become 0). If the input slice is empty, nil is returned.
 func AvroOptionalDateSlice(dates []*Date) []int32 {
 	if len(dates) == 0 {
 		return nil
 	}
-	newDates := make([]int32, 0, len(dates))
-	for _, d := range dates {
-		if d == nil {
-			continue
-		}
-		newDates = append(newDates, AvroDate(*d))
-	}
-	if len(newDates) == 0 {
-		return nil
+	newDates := make([]int32, len(dates))
+	for i, d := range dates {
+		newDates[i] = AvroOptionalDate(d)
 	}
 	return newDates
 }

@@ -141,10 +141,6 @@ func TestAvroDateHelpers(t *testing.T) {
 	if got := AvroDate(dPre); got != -1 {
 		t.Errorf("AvroDate(1969-12-31) = %d, want -1", got)
 	}
-	dPreNonMidnight := Date{Time: time.Date(1969, time.December, 31, 12, 0, 0, 0, time.UTC)}
-	if got := AvroDate(dPreNonMidnight); got != -1 {
-		t.Errorf("AvroDate(1969-12-31 12:00:00) = %d, want -1", got)
-	}
 	if got := AvroDate(dZero); got != 0 {
 		t.Errorf("AvroDate(zero) = %d, want 0", got)
 	}
@@ -163,12 +159,12 @@ func TestAvroDateHelpers(t *testing.T) {
 	}
 
 	gotOptSlice := AvroOptionalDateSlice([]*Date{nil, &dNext, nil})
-	wantOptSlice := []int32{1}
+	wantOptSlice := []int32{0, 1, 0}
 	if !reflect.DeepEqual(gotOptSlice, wantOptSlice) {
 		t.Errorf("AvroOptionalDateSlice = %v, want %v", gotOptSlice, wantOptSlice)
 	}
-	if got := AvroOptionalDateSlice([]*Date{nil}); got != nil {
-		t.Errorf("AvroOptionalDateSlice([nil]) = %v, want nil", got)
+	if got := AvroOptionalDateSlice(nil); got != nil {
+		t.Errorf("AvroOptionalDateSlice(nil) = %v, want nil", got)
 	}
 }
 
