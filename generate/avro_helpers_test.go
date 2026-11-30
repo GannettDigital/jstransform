@@ -141,6 +141,10 @@ func TestAvroDateHelpers(t *testing.T) {
 	if got := AvroDate(dPre); got != -1 {
 		t.Errorf("AvroDate(1969-12-31) = %d, want -1", got)
 	}
+	dPreNonMidnight := Date{Time: time.Date(1969, time.December, 31, 12, 0, 0, 0, time.UTC)}
+	if got := AvroDate(dPreNonMidnight); got != -1 {
+		t.Errorf("AvroDate(1969-12-31 12:00:00) = %d, want -1", got)
+	}
 	if got := AvroDate(dZero); got != 0 {
 		t.Errorf("AvroDate(zero) = %d, want 0", got)
 	}
