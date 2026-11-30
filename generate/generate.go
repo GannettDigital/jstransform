@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/GannettDigital/jstransform/jsonschema"
@@ -300,6 +301,60 @@ func splitJSONPath(path string) []string {
 	}
 
 	return tree
+}
+
+// refStructName derives a Go/GraphQL type name from a $ref string, prefixed by rootName.
+// It supports JSON pointers (e.g. "#/definitions/channel", "#/properties/tags", "./defs.json#/definitions/channel")
+// as well as file references (e.g. "./channel.json").
+func refStructName(rootName, fromRef string, nameMap map[string]string) string {
+	filePart, pointerPart, hasHash := strings.Cut(fromRef, "#")
+	var seg string
+	if hasHash {
+		trimmed := strings.Trim(pointerPart, "/")
+		if trimmed != "" {
+			parts := strings.Split(trimmed, "/")
+			seg = parts[len(parts)-1]
+		}
+	}
+	if seg == "" && filePart != "" {
+		seg, _, _ = strings.Cut(filepath.Base(filePart), ".")
+	}
+	if seg == "" {
+		return ""
+	}
+	if mapped, ok := nameMap[seg]; ok {
+		return exportedName(mapped)
+	}
+	return exportedName(rootName) + exportedName(seg)
+}
+
+// collectSharedRefs walks the schema to count how many times each FromRef appears
+// and tracks FromRef values on array instances so their [*] item objects can inherit them.
+func collectSharedRefs(schema *jsonschema.Schema) (map[string]int, map[string]string, error) {
+	refCounts := make(map[string]int)
+	arrayItemRefs := make(map[string]string)
+
+	err := jsonschema.Walk(schema, func(path string, i jsonschema.Instance) error {
+		ref := i.FromRef
+		if ref == "" {
+			ref = arrayItemRefs[path]
+		}
+		if ref != "" {
+			if slices.Contains(i.Type, "array") {
+				arrayItemRefs[path+"[*]"] = ref
+				return nil
+			}
+			if slices.Contains(i.Type, "object") {
+				refCounts[ref]++
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return refCounts, arrayItemRefs, nil
 }
 
 // inheritsOneOf recursively checks if a given schema path matches one of the known oneOf types in the schema,
