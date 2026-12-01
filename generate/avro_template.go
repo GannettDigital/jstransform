@@ -232,6 +232,7 @@ func Example{{ .name }}BulkAvroWriter() {
 }
 `
 	unionNullDouble = `{{ .packageName }}.UnionNullDouble{Double: {{ .value }}, UnionType: {{ .packageName }}.UnionNullDoubleTypeEnumDouble}`
+	unionNullInt    = `{{ .packageName }}.UnionNullInt{Int: {{ .value }}, UnionType: {{ .packageName }}.UnionNullIntTypeEnumInt}`
 	unionNullLong   = `{{ .packageName }}.UnionNullLong{Long: {{ .value }}, UnionType: {{ .packageName }}.UnionNullLongTypeEnumLong}`
 	unionNullString = `{{ .packageName }}.UnionNullString{String: {{ .value }}, UnionType: {{ .packageName }}.UnionNullStringTypeEnumString}`
 	unionNullStruct = `{{ .packageName }}.UnionNull{{ .typeName }} { {{ .typeName }}: &{{ .value }}, UnionType: {{ .packageName }}.UnionNull{{ .typeName }}TypeEnum{{ .typeName }}}`
