@@ -702,6 +702,21 @@ func TestRefStructName(t *testing.T) {
 		},
 		{
 			rootName: "Asset",
+			fromRef:  "./types/ballot.json",
+			want:     "AssetBallot",
+		},
+		{
+			rootName: "Asset",
+			fromRef:  "#/$defs/salary",
+			want:     "AssetSalary",
+		},
+		{
+			rootName: "Asset",
+			fromRef:  "../shared/definitions.json#/definitions/sideOdds",
+			want:     "AssetSideOdds",
+		},
+		{
+			rootName: "Asset",
 			fromRef:  "#/definitions/channel",
 			nameMap:  map[string]string{"channel": "SharedChannel"},
 			want:     "SharedChannel",
