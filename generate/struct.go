@@ -154,10 +154,15 @@ func (efs extractedFields) Sorted() []*extractedField {
 
 // goFile represents the contents of a single go file to be generated based on the given JSON schema.
 type goFile struct {
-	packageName   string
-	args          BuildArgs
-	rootStruct    *generatedStruct
-	nestedStructs map[string]*generatedStruct // The key is derived from the path used by the walk function for the given struct
+	packageName     string
+	args            BuildArgs
+	rootStruct      *generatedStruct
+	nestedStructs   map[string]*generatedStruct // The key is derived from the path used by the walk function for the given struct
+	sharedRefCounts map[string]int
+	arrayItemRefs   map[string]string
+	sharedStructs   map[string]*generatedStruct
+	pathStructs     map[string]*generatedStruct
+	skipPaths       map[string]bool
 }
 
 // newGeneratedGoFile creates a go file based on the given JSON schema.
@@ -173,6 +178,18 @@ func newGeneratedGoFile(schema *jsonschema.Schema, name, packageName string, emb
 		packageName:   packageName,
 		args:          args,
 		nestedStructs: make(map[string]*generatedStruct),
+		sharedStructs: make(map[string]*generatedStruct),
+		pathStructs:   make(map[string]*generatedStruct),
+		skipPaths:     make(map[string]bool),
+	}
+
+	if args.NoNestedStructs {
+		refCounts, arrayItemRefs, err := collectSharedRefs(schema)
+		if err != nil {
+			return nil, fmt.Errorf("failed to collect shared refs for %q: %w", name, err)
+		}
+		gof.sharedRefCounts = refCounts
+		gof.arrayItemRefs = arrayItemRefs
 	}
 
 	gof.rootStruct = gof.newGeneratedStruct(name, required)
@@ -241,28 +258,68 @@ func (gof *goFile) walkFunc(path string, i jsonschema.Instance) error {
 
 	// Find parent struct or if none use root struct
 	parentKey := strings.Join(parts[:len(parts)-1], "")
+	key := strings.Join(parts, "")
 	name := splitJSONPath(path)[len(parts)-2]
-	gen = gof.nestedStructs[parentKey]
+
+	if gof.skipPaths[parentKey] {
+		if slices.Contains(i.Type, "object") {
+			gof.skipPaths[key] = true
+		}
+		return nil
+	}
+
+	gen = gof.pathStructs[parentKey]
+	if gen == nil {
+		gen = gof.nestedStructs[parentKey]
+	}
 	if gen == nil {
 		gen = gof.rootStruct
 	}
 
 	// If the types is an object create a new generated struct for it
 	if slices.Contains(i.Type, "object") {
-		key := strings.Join(parts, "")
-		structType := key
+		ref := i.FromRef
+		if ref == "" {
+			ref = gof.arrayItemRefs[path]
+		}
+
+		var structKey string
+		if ref != "" && gof.sharedRefCounts[ref] > 1 {
+			if shared, exists := gof.sharedStructs[ref]; exists {
+				structType := shared.name
+				if gof.args.Pointers && !gen.requiredFields[name] || slices.Contains(i.Type, "null") {
+					structType = "*" + structType
+				}
+				gof.skipPaths[key] = true
+				return addField(gen.fields, []string{name}, jsonschema.Instance{Description: i.Description, Type: []string{structType}}, gen.args.FieldNameMap, gof.packageName)
+			}
+			sharedName := refStructName(gof.rootStruct.name, ref, gof.args.StructNameMap)
+			if sharedName != "" && gof.nestedStructs[sharedName] == nil {
+				structKey = sharedName
+			}
+		}
+		if structKey == "" {
+			structKey = exportedName(gen.name) + exportedName(name)
+		}
+
+		structType := structKey
 
 		// nullable nested structs could be pointers
 		if gof.args.Pointers && !gen.requiredFields[name] || slices.Contains(i.Type, "null") {
-			structType = "*" + key
+			structType = "*" + structKey
 		}
 
 		requiredFields := make(map[string]bool, len(i.Required))
-		for _, name := range i.Required {
-			requiredFields[name] = true
+		for _, reqName := range i.Required {
+			requiredFields[reqName] = true
 		}
 
-		gof.nestedStructs[key] = gof.newGeneratedStruct(key, requiredFields)
+		created := gof.newGeneratedStruct(structKey, requiredFields)
+		gof.nestedStructs[structKey] = created
+		gof.pathStructs[key] = created
+		if ref != "" && gof.sharedRefCounts[ref] > 1 {
+			gof.sharedStructs[ref] = created
+		}
 		return addField(gen.fields, []string{name}, jsonschema.Instance{Description: i.Description, Type: []string{structType}}, gen.args.FieldNameMap, gof.packageName)
 	}
 

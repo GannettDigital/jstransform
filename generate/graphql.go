@@ -32,10 +32,15 @@ var typeJSONGraphQL = map[string]string{
 
 // goGQL represents the contents of a single GraphQL schema file to be generated based on the given JSON schema.
 type goGQL struct {
-	packageName   string
-	args          BuildArgs
-	rootStruct    *generatedGraphQLObject
-	nestedStructs map[string]*generatedGraphQLObject // The key is derived from the path used by the walk function for the given struct
+	packageName     string
+	args            BuildArgs
+	rootStruct      *generatedGraphQLObject
+	nestedStructs   map[string]*generatedGraphQLObject // The key is derived from the path used by the walk function for the given struct
+	sharedRefCounts map[string]int
+	arrayItemRefs   map[string]string
+	sharedStructs   map[string]*generatedGraphQLObject
+	pathStructs     map[string]*generatedGraphQLObject
+	skipPaths       map[string]bool
 }
 
 // generatedGraphQLObject represents a (not necessarily top-level) GraphQL type.
@@ -350,6 +355,18 @@ func newGeneratedGraphQLFile(schema jsonschema.Instance, name, packageName strin
 		packageName:   packageName,
 		args:          args,
 		nestedStructs: make(map[string]*generatedGraphQLObject),
+		sharedStructs: make(map[string]*generatedGraphQLObject),
+		pathStructs:   make(map[string]*generatedGraphQLObject),
+		skipPaths:     make(map[string]bool),
+	}
+
+	if args.NoNestedStructs {
+		refCounts, arrayItemRefs, err := collectSharedRefs(&jsonschema.Schema{Instance: schema})
+		if err != nil {
+			return nil, fmt.Errorf("failed to collect shared refs for %q: %w", name, err)
+		}
+		gof.sharedRefCounts = refCounts
+		gof.arrayItemRefs = arrayItemRefs
 	}
 
 	// Apply renaming for Go structure and GraphQL type.
@@ -428,7 +445,15 @@ func (gof *goGQL) walkFunc(path string, i jsonschema.Instance) error {
 
 	// Find parent struct or if none use root struct
 	parentKey := strings.Join(parts[:len(parts)-1], "")
+	key := strings.Join(parts, "")
 	name := splitJSONPath(path)[len(parts)-2]
+
+	if gof.skipPaths[parentKey] {
+		if slices.Contains(i.Type, "object") {
+			gof.skipPaths[key] = true
+		}
+		return nil
+	}
 
 	// There's a convention that "implements" types are all lowercase,
 	// but sub-objects use the normal Pascal-case format like other
@@ -436,7 +461,10 @@ func (gof *goGQL) walkFunc(path string, i jsonschema.Instance) error {
 	// level GraphQL name prefix if this is the first level off the
 	// root schema tree.
 	var gqlTypeName string
-	gen = gof.nestedStructs[parentKey]
+	gen = gof.pathStructs[parentKey]
+	if gen == nil {
+		gen = gof.nestedStructs[parentKey]
+	}
 	if gen == nil {
 		gen = gof.rootStruct
 		gqlTypeName = exportedName(gen.jsonName)
@@ -450,8 +478,40 @@ func (gof *goGQL) walkFunc(path string, i jsonschema.Instance) error {
 
 	// If the types is an object create a new generated struct for it
 	if slices.Contains(i.Type, "object") {
-		key := strings.Join(parts, "")
-		structType := key
+		ref := i.FromRef
+		if ref == "" {
+			ref = gof.arrayItemRefs[path]
+		}
+
+		if ref != "" && gof.sharedRefCounts[ref] > 1 {
+			if shared, exists := gof.sharedStructs[ref]; exists {
+				gof.skipPaths[key] = true
+				gqlTypeList := []string{shared.jsonName}
+				if slices.Contains(i.Type, "null") {
+					gqlTypeList = append(gqlTypeList, "null")
+				}
+				if len(i.Properties) == 0 {
+					gqlTypeList = []string{"Any"}
+				}
+				return gen.addField([]string{name}, gqlTypeList, jsonschema.Instance{Description: i.Description, Type: []string{shared.name}, Target: i.Target, GraphQLArguments: i.GraphQLArguments})
+			}
+		}
+
+		var structKey string
+		if ref != "" && gof.sharedRefCounts[ref] > 1 {
+			sharedName := refStructName(gof.rootStruct.name, ref, gof.args.StructNameMap)
+			if sharedName != "" && gof.nestedStructs[sharedName] == nil {
+				structKey = sharedName
+				gqlTypeName = sharedName
+				if newName, ok := gof.args.GraphQLTypeNameMap[gqlTypeName]; ok {
+					gqlTypeName = newName
+				}
+			}
+		}
+		if structKey == "" {
+			structKey = exportedName(gen.name) + exportedName(name)
+		}
+		structType := structKey
 
 		/*
 		   // nullable nested structs could be pointers
@@ -461,15 +521,19 @@ func (gof *goGQL) walkFunc(path string, i jsonschema.Instance) error {
 		*/
 
 		requiredFields := make(map[string]bool, len(i.Required))
-		for _, name := range i.Required {
-			requiredFields[name] = true
+		for _, reqName := range i.Required {
+			requiredFields[reqName] = true
 		}
 
-		obj := gof.newGeneratedGraphQLObject(key, gqlTypeName, requiredFields)
+		obj := gof.newGeneratedGraphQLObject(structKey, gqlTypeName, requiredFields)
 		obj.description = i.Description
 		obj.arguments = i.GraphQLArguments
 		obj.target = i.Target
-		gof.nestedStructs[key] = obj
+		gof.nestedStructs[structKey] = obj
+		gof.pathStructs[key] = obj
+		if ref != "" && gof.sharedRefCounts[ref] > 1 {
+			gof.sharedStructs[ref] = obj
+		}
 
 		// Don't add GraphQL schema for sub-objects of a targeted object.
 		if gen.target != "" || gen.buildType == "ignored" {

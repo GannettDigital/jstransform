@@ -573,3 +573,71 @@ func TestBuildGraphQLFile_EmbedAllOf(t *testing.T) {
 		t.Errorf("type other should not have extraField, but found in:\n%s", otherBlock)
 	}
 }
+
+func TestGraphQLSharedRefTypes(t *testing.T) {
+	schemaJSON := `{
+  "$schema": "http://json-schema.org/draft-04/schema#",
+  "type": "object",
+  "definitions": {
+    "channel": {
+      "type": "object",
+      "properties": {
+        "visible": { "type": "boolean" },
+        "status": { "type": "string" }
+      }
+    }
+  },
+  "properties": {
+    "channels": {
+      "type": "object",
+      "properties": {
+        "ios": {
+          "$ref": "#/definitions/channel",
+          "description": "Channel info for iOS"
+        },
+        "android": {
+          "$ref": "#/definitions/channel",
+          "description": "Channel info for Android"
+        }
+      }
+    }
+  }
+}`
+	dir := t.TempDir()
+	schemaPath := filepath.Join(dir, "asset.json")
+	if err := os.WriteFile(schemaPath, []byte(schemaJSON), 0o600); err != nil {
+		t.Fatalf("failed writing temp schema: %v", err)
+	}
+
+	args := BuildArgs{
+		SchemaPath:       schemaPath,
+		ImportPath:       "github.com/example/model/asset",
+		NoNestedStructs:  true,
+		OutputDirGraphQL: dir,
+	}
+
+	if err := buildGraphQLFile(schemaPath, "asset", "asset", args); err != nil {
+		t.Fatalf("buildGraphQLFile failed: %v", err)
+	}
+
+	content, err := os.ReadFile(filepath.Join(dir, "asset.graphqls"))
+	if err != nil {
+		t.Fatalf("failed to read generated file: %v", err)
+	}
+
+	schemaStr := string(content)
+	for _, want := range []string{
+		`type AssetChannel @goModel(model: "github.com/example/model/asset.AssetChannel")`,
+		"android: AssetChannel!",
+		"ios: AssetChannel!",
+	} {
+		if !strings.Contains(schemaStr, want) {
+			t.Errorf("expected %q in GraphQL schema:\n%s", want, schemaStr)
+		}
+	}
+	for _, unwanted := range []string{"AssetChannelsAndroid", "AssetChannelsIos"} {
+		if strings.Contains(schemaStr, unwanted) {
+			t.Errorf("did not expect %q in GraphQL schema:\n%s", unwanted, schemaStr)
+		}
+	}
+}

@@ -3,6 +3,7 @@ package generate
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -670,4 +671,168 @@ func TestGoType(t *testing.T) {
 			t.Errorf("Test %q - got %q, want %q", test.description, got, test.want)
 		}
 	}
+}
+
+func TestRefStructName(t *testing.T) {
+	tests := []struct {
+		rootName string
+		fromRef  string
+		nameMap  map[string]string
+		want     string
+	}{
+		{
+			rootName: "Asset",
+			fromRef:  "#/definitions/channel",
+			want:     "AssetChannel",
+		},
+		{
+			rootName: "Asset",
+			fromRef:  "#/properties/tags",
+			want:     "AssetTags",
+		},
+		{
+			rootName: "Asset",
+			fromRef:  "./common.json#/definitions/channel",
+			want:     "AssetChannel",
+		},
+		{
+			rootName: "Asset",
+			fromRef:  "./channel.json",
+			want:     "AssetChannel",
+		},
+		{
+			rootName: "Asset",
+			fromRef:  "./types/ballot.json",
+			want:     "AssetBallot",
+		},
+		{
+			rootName: "Asset",
+			fromRef:  "#/$defs/salary",
+			want:     "AssetSalary",
+		},
+		{
+			rootName: "Asset",
+			fromRef:  "../shared/definitions.json#/definitions/sideOdds",
+			want:     "AssetSideOdds",
+		},
+		{
+			rootName: "Asset",
+			fromRef:  "#/definitions/channel",
+			nameMap:  map[string]string{"channel": "SharedChannel"},
+			want:     "SharedChannel",
+		},
+	}
+
+	for _, test := range tests {
+		got := refStructName(test.rootName, test.fromRef, test.nameMap)
+		if got != test.want {
+			t.Errorf("refStructName(%q, %q) = %q, want %q", test.rootName, test.fromRef, got, test.want)
+		}
+	}
+}
+
+func TestSharedRefStructs(t *testing.T) {
+	schemaJSON := `{
+  "$schema": "http://json-schema.org/draft-04/schema#",
+  "type": "object",
+  "definitions": {
+    "channel": {
+      "type": "object",
+      "properties": {
+        "visible": { "type": "boolean" },
+        "status": { "type": "string" },
+        "meta": {
+          "type": "object",
+          "properties": {
+            "source": { "type": "string" }
+          }
+        }
+      }
+    },
+    "singleUse": {
+      "type": "object",
+      "properties": {
+        "value": { "type": "string" }
+      }
+    }
+  },
+  "properties": {
+    "channels": {
+      "type": "object",
+      "properties": {
+        "ios": {
+          "$ref": "#/definitions/channel",
+          "description": "Channel info for iOS"
+        },
+        "android": {
+          "$ref": "#/definitions/channel",
+          "description": "Channel info for Android"
+        }
+      }
+    },
+    "channelList": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/channel"
+      }
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" }
+        }
+      }
+    },
+    "otherTags": {
+      "type": "array",
+      "$ref": "#/properties/tags"
+    },
+    "onlyOnce": {
+      "$ref": "#/definitions/singleUse"
+    }
+  }
+}`
+	dir := t.TempDir()
+	schemaPath := filepath.Join(dir, "asset.json")
+	if err := os.WriteFile(schemaPath, []byte(schemaJSON), 0o600); err != nil {
+		t.Fatalf("failed writing temp schema: %v", err)
+	}
+
+	schema, err := jsonschema.SchemaFromFile(schemaPath, "")
+	if err != nil {
+		t.Fatalf("SchemaFromFile failed: %v", err)
+	}
+
+	gof, err := newGeneratedGoFile(schema, "Asset", "asset", nil, BuildArgs{
+		NoNestedStructs: true,
+	})
+	if err != nil {
+		t.Fatalf("newGeneratedGoFile failed: %v", err)
+	}
+
+	var buf bytes.Buffer
+	if err := gof.write(&buf); err != nil {
+		t.Fatalf("gof.write failed: %v", err)
+	}
+	got := buf.String()
+
+	// Shared struct AssetChannel is generated once and reused for ios, android, and channelList.
+	assert.Contains(t, got, "type AssetChannel struct {")
+	assert.Contains(t, got, "type AssetChannelMeta struct {")
+	assert.Contains(t, got, "Android AssetChannel `json:\"android,omitzero\"`")
+	assert.Contains(t, got, "Ios AssetChannel `json:\"ios,omitzero\"`")
+	assert.Contains(t, got, "ChannelList []AssetChannel   `json:\"channelList,omitempty\"`")
+	// Distinct field descriptions are preserved.
+	assert.Contains(t, got, "// Channel info for Android")
+	assert.Contains(t, got, "// Channel info for iOS")
+	// Duplicate per-field channel structs are NOT generated.
+	assert.NotContains(t, got, "AssetChannelsAndroid")
+	assert.NotContains(t, got, "AssetChannelsIos")
+	assert.NotContains(t, got, "AssetChannelList")
+	// Single-use $ref keeps its path-based name for backward compatibility.
+	assert.Contains(t, got, "type AssetOnlyOnce struct {")
+	assert.NotContains(t, got, "AssetSingleUse")
+	assert.Contains(t, got, "OtherTags   []AssetOtherTags `json:\"otherTags,omitempty\"`")
 }
